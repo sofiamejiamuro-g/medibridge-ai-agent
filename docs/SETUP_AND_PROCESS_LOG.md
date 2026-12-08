@@ -133,3 +133,23 @@ git push -u origin main
 | `.venv/bin/pytest tests/test_rag_models.py` *(Red baseline)* | Confirm TDD red baseline against the skeleton before implementation. | `14 failed in 0.30s` (clean `NotImplementedError` on all 7 TODOs). |
 | `.venv/bin/ruff check scripts/ services/ tests/` | Enforce clean formatting & import hygiene on implemented models + tests. | `All checks passed!` |
 | `.venv/bin/pytest -v tests/test_rag_models.py` *(Green pass)* | Verify Zero-Trust ACLs, `.to_vertex_restricts()`, manifest parsing, and fail-closed `RagAnswer` invariants. | **`14 passed in 0.18s`** ✅ |
+
+---
+
+### Slice 1B — Controlled A/B PDF Ingestion & Multilingual MRL Embeddings ✅
+
+**What we did & why:**
+* Implemented [`services/rag_mcp/ingestion.py`](../services/rag_mcp/ingestion.py) with thorough inline explanations covering:
+  * **Baseline parser (`pypdf` fixed 380-char slices, 60-char overlap)** vs. **Production multimodal parser (`gemini-3.8-flash` on `global` with `response_schema=ParsedClinicalPdf` and `thinking_level="LOW"`)** preserving multi-column clinical/payer Markdown tables intact.
+  * **Asymmetric MRL embeddings (`gemini-embedding-001` on `us-central1`, `RETRIEVAL_DOCUMENT` + `title`, `output_dimensionality=768`)** + NumPy **L2 normalization** (`||v||_2 == 1.0`) so fast dot product equals cosine similarity.
+  * **Triple artifact export** to `.gitignored` `data/local_index/<mode>/`: `chunks.json`, `embeddings.npy`, and `vertex_datapoints.jsonl` carrying `chunk.to_vertex_restricts()`.
+* Added 6 `$0` offline unit tests in [`tests/test_rag_ingestion.py`](../tests/test_rag_ingestion.py) verifying manifest loading, ACL inheritance across both parsers, zero-vector-safe L2 normalization, and Vertex AI JSONL `restricts` export.
+* Ran live controlled A/B ingestion on `medibridge-ai-agent` across all 6 ES/PT/EN clinical PDFs.
+
+**Commands run & observed findings:**
+
+| Command | Why We Ran It | Observed Result |
+| :--- | :--- | :--- |
+| `.venv/bin/ruff check scripts/ services/ tests/` | Enforce clean lint & import ordering on `ingestion.py` and tests. | `All checks passed!` |
+| `.venv/bin/pytest -v` | Run full offline `$0` test suite across Slices 1A & 1B. | **`20 passed in 1.53s`** ✅ |
+| `.venv/bin/python -m services.rag_mcp.ingestion --mode both` | Build live A/B indexes (`fixed_baseline` vs. `structure_aware`) using Vertex AI on `medibridge-ai-agent`. | `fixed_baseline`: **20 fragmented slices `(20, 768)`**, L2 norm `1.0`; `structure_aware`: **9 intact sections `(9, 768)`** with preserved ES/PT/EN Markdown tables, L2 norm `1.0` ✅ |
