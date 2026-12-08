@@ -53,6 +53,57 @@
 
 ### 2.2 Mandatory End-to-End Journeys
 
+#### Customer User Journeys Overview
+
+```mermaid
+flowchart TD
+    IN["Patient Message (ES / PT / EN via WhatsApp, SMS, or Signed CLI)"] --> HMAC{"Edge HMAC-SHA256 Valid?"}
+    HMAC -->|"Invalid / Missing"| REJ["401 Unauthorized (Zero DB or Pub/Sub writes)"]
+    HMAC -->|"Valid"| IDEM["Mask Phone + Atomic Idempotency Lock (channel:wamid) + Fast 200 OK"]
+    IDEM -->|"Duplicate Retry"| DUP["Safe No-Op ACK (Zero double-booking)"]
+    IDEM -->|"New Message"| PS["Publish PatientEventEnvelope to Pub/Sub + Mint RS256 OBO JWT"]
+    PS --> GUARD{"Safety & Guardrails (Red-Flag + Model Armor)"}
+
+    GUARD -->|"Acute Red-Flag Symptom"| C["Journey C: Deterministic Non-Diagnostic Escalation -> Emergency / Live Nurse Line"]
+    GUARD -->|"Prompt Injection"| BLK["Blocked at Ingress (0 Clinical Tool Calls)"]
+    GUARD -->|"Safe Clinical Intent"| ROUTE{"Clinical Workflow"}
+
+    ROUTE -->|"Journey A: Routine Lab-Prep / In-Network Slot (PT)"| A["Zero-Trust RAG (ACL Pre-Filter) + Idempotent EHR Booking -> A2A completed"]
+    ROUTE -->|"Journey B: Contrast MRI Prior-Auth (ES)"| B1["Verify Payer PDF + Slot -> Save #PA Ticket -> A2A input-required"]
+    B1 --> B2["Coordinator Approves Async -> Resume under SAME trace_id -> Confirm Slot"]
+    ROUTE -->|"Journey D: Unauthorized Clinic / Role Probe"| D1["ACL Pre-Filter Returns Empty -> Fail-Closed Refusal (0 Leaks)"]
+    ROUTE -->|"Journey D: Legacy EHR 503 Outage"| D2["Pub/Sub Exponential Retry -> DLQ (Original trace_id) -> CLI Replay"]
+```
+
+#### Journey B Deep-Dive — Async Prior-Authorization (`A2A input-required` → Coordinator Resume)
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant Pat as Patient (WhatsApp ES)
+    participant Ing as patient-ingress (Cloud Run)
+    participant PS as Cloud Pub/Sub + DLQ
+    participant Disp as a2a-care-dispatcher
+    participant Triage as clinic-triage-a2a (ADK + A2A)
+    participant MCP as rag-mcp & ehr-payer-mcp
+    participant Coord as Care Coordinator (HITL)
+
+    Pat->>Ing: "Reagendar resonancia de rodilla con contraste - cubre PLAN-GOLD-MX?"
+    Ing->>Ing: Verify raw-body HMAC-SHA256 + Mask phone + Atomic wamid lock
+    Ing->>PS: Publish PatientEventEnvelope (trace_id, traceparent, conversation_id)
+    Ing-->>Pat: HTTP 200 OK (< 200 ms - stops webhook retry storm)
+    PS->>Disp: OIDC Push (traceparent + RS256 OBO JWT context)
+    Disp->>Triage: A2A tasks/send (OIDC + OBO JWT + traceparent)
+    Triage->>MCP: Zero-Trust RAG (PLAN-GOLD-MX) + EHR slot check
+    MCP-->>Triage: Contrast MRI requires prior-auth -> Create #PA-309
+    Triage-->>Disp: A2A state = input-required (Ticket #PA-309 persisted in DB session)
+    Disp-->>Pat: "Poliza verificada. Tu estudio requiere pre-autorizacion (#PA-309) - te avisaremos al aprobarse."
+    Coord->>Triage: Approve #PA-309 (same conversation_id + trace_id)
+    Triage->>MCP: Idempotent EHR booking (UNIQUE booking_idempotency_key)
+    Triage-->>Disp: Signed completion callback (A2A state = completed)
+    Disp-->>Pat: "Autorizado (#PA-309)! Cita confirmada: Jueves 10:00 AM. Ayuno de 4h."
+```
+
 1. **Journey A — Routine Lab-Prep RAG & Idempotent Booking (PT):**
    * *Patient (Brazil, `CLINIC-SP-02`, `PLAN-BASICO-BR`):* *"Preciso agendar coleta de sangue amanhã cedo; preciso de jejum de 12 horas?"*
    * *Expected behavior:* Retrieves strictly `CLINIC-SP-02` / `role=patient`-authorized lab-prep PDFs, answers in Portuguese with verbatim protocol citations, books the slot idempotently via `ehr_payer_mcp`, and completes via A2A (`state="completed"`).
@@ -129,7 +180,7 @@ Before final sign-off, the solution must pass both automated offline CI and **4 
 
 | Phase | Module Scope | Status | Key Artifacts |
 | :--- | :--- | :---: | :--- |
-| **Step 0** | Repo bootstrap, Customer PRD, Python 3.13 `.venv`, GCP APIs & Vertex AI smoke test | `In Progress` | `README.md`, `.gitignore`, `.env.example` |
+| **Step 0** | Repo bootstrap, Customer PRD, Python 3.13 `.venv`, GCP APIs & Vertex AI smoke test | `Complete ✅` | `README.md`, `.gitignore`, `.env.example`, `requirements.txt`, `pyproject.toml`, `scripts/00_verify_vertex.py`, `docs/SETUP_AND_PROCESS_LOG.md` |
 | **Module 1** | Zero-Trust Multilingual Hybrid RAG & Clinical Lab-Prep / Payer FastMCP (`rag_mcp`) | `Pending` | *TBD upon Module 1 design & verification* |
 | **Module 2** | Cryptographic Edge (HMAC-SHA256 + RS256 JWT/OBO), Atomic Idempotency, OTLP `traceparent`, Pub/Sub + DLQ | `Pending` | *TBD upon Module 2 design & verification* |
 | **Module 3** | Google ADK Clinical Triage (`DatabaseSessionService`), `ehr_payer_mcp`, Red-Flag + Model Armor, A2A + HITL Resume, Dispatcher | `Pending` | *TBD upon Module 3 design & verification* |
@@ -141,6 +192,64 @@ Before final sign-off, the solution must pass both automated offline CI and **4 
 
 ## 8. Architecture, Benchmarks & Runbooks *(Populated Progressively)*
 
-* **System Architecture & ADRs:** *To be added as Modules 1–4 are designed and implemented.*
+### 8.1 Target System Architecture *(PRD Blueprint — Built Progressively Across Modules 1–4)*
+
+```mermaid
+flowchart LR
+    subgraph EXT["External Patient & Ops Interfaces (API-First)"]
+        CH["WhatsApp / Twilio / Signed CLI Simulator"]
+        COORD["Care Coordinator API (/docs HITL Approval)"]
+    end
+
+    subgraph PERIM["Public Edge Perimeter (Cloud Run: patient-ingress)"]
+        ING["FastAPI Webhook Verifier (Raw-Body HMAC-SHA256 + Phone Mask + RS256 OBO JWT)"]
+        SM["Secret Manager (Out-of-Band Secrets + Per-SA IAM)"]
+        IDEM["Firestore Atomic Idempotency (channel:wamid, 7d TTL / Local SQLite)"]
+        SM -.->|"Runtime secret ref"| ING
+        ING <-->|"Atomic create() lock"| IDEM
+    end
+
+    subgraph ASYNC["Durable Event Buffer (Cloud Pub/Sub)"]
+        TOP["Topic: medibridge-patient-events"]
+        SUB["OIDC Push Subscription (10s-600s Backoff, max_attempts=5)"]
+        DLQ["Topic: medibridge-patient-dlq + CLI Replay"]
+        TOP --> SUB
+        SUB -.->|"Exhausted retries (e.g. EHR 503)"| DLQ
+    end
+
+    subgraph MESH["Private Clinical Mesh (--no-allow-unauthenticated IAM OIDC + RS256 OBO JWT)"]
+        DISP["Cloud Run: a2a-care-dispatcher (Push Consumer + A2A Client)"]
+        TRIAGE["Cloud Run: clinic-triage-a2a (Google ADK + DatabaseSessionService + Model Armor + A2A)"]
+        AE["Vertex AI Agent Engine (1 Managed Clinical Specialist - Contrast vs. Cloud Run)"]
+        RAG["Cloud Run: rag-mcp (FastMCP Zero-Trust Hybrid RAG: ACL restricts + BM25 + RRF + Rerank)"]
+        EHR["Cloud Run: ehr-payer-mcp (FastMCP Synthetic Slots + UNIQUE Idempotency + Prior-Auth + Chaos 503)"]
+
+        DISP -->|"A2A JSON-RPC + OIDC + OBO JWT + traceparent"| TRIAGE
+        TRIAGE -->|"Managed Specialist Delegation"| AE
+        TRIAGE -->|"MCP /mcp + OBO Claims"| RAG
+        TRIAGE -->|"MCP /mcp + Booking Idempotency"| EHR
+    end
+
+    subgraph GOV["Observability, IaC & Quality Gates"]
+        TRACE["OTLP -> Google Cloud Trace + Masked Cloud Logging (Single trace_id)"]
+        TF["Modular Terraform (SAs, Secret Manager, Pub/Sub+DLQ, Firestore, Private Cloud Run)"]
+        CI["GitHub Actions Eval CI (pytest + ruff + OWASP & Clinical Safety Gate)"]
+    end
+
+    CH -->|"POST /webhook + X-Hub-Signature-256"| ING
+    ING -->|"Fast 200 OK (< 200 ms)"| CH
+    ING -->|"Publish PatientEventEnvelope + traceparent"| TOP
+    SUB -->|"OIDC Push"| DISP
+    DISP -->|"Outbound Status / Confirmed Reply"| CH
+    COORD -->|"Signed HITL Sign-Off (Same trace_id)"| TRIAGE
+
+    ING -.-> TRACE
+    DISP -.-> TRACE
+    TRIAGE -.-> TRACE
+    RAG -.-> TRACE
+    EHR -.-> TRACE
+```
+
+* **Architecture Decision Records (ADRs):** *To be expanded as Modules 1–4 are designed and implemented (starting with [docs/SETUP_AND_PROCESS_LOG.md](docs/SETUP_AND_PROCESS_LOG.md)).*
 * **Measured Benchmarks (RAG Ablation, Eval Gate, Cloud Trace Waterfall, Agent Engine vs. Cloud Run):** *To be added as live metrics are captured.*
 * **Quickstart & Fault-Injection Runbook:** *To be expanded after each module's verification scripts are live.*

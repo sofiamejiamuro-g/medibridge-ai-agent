@@ -1,0 +1,7 @@
+# MediBridge — Python 3.13 Dependencies (grown incrementally per module)
+
+# Step 0: Vertex AI SDK, config loader & test/lint baseline
+google-genai>=2.30.0
+python-dotenv>=1.0.0
+pytest>=9.0.0
+ruff>=0.15.0

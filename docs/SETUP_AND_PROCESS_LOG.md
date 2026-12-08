@@ -1,0 +1,106 @@
+# MediBridge — Setup, Configuration & Engineering Process Log
+
+> **Purpose:** Living lab notebook recording every setup step, CLI command, architectural decision, observed finding, and debugging lesson throughout the MediBridge build. Designed both as a transparent learning trail and as a concise interview review reference.
+>
+> **Security Hygiene Note:** All real account emails, billing IDs, org/folder IDs, and secret values are intentionally sanitized with `<PLACEHOLDERS>` before committing to Git.
+
+---
+
+## Step 0 — Repository Bootstrap, Customer PRD & GCP Pre-Flight
+
+### Step 0.1 — Clean Repo & Customer PRD Baseline (Commit `65bfe95`)
+
+**What we did & why:**
+* Initialized a fresh Git repository on `main` (`git init -b main`) and created an isolated Python 3.13 virtual environment (`python3 -m venv .venv`) so dependencies never pollute system Python.
+* Framed [`README.md`](../README.md) as a **Customer PRD** (synthetic client *Red Clínica SaludNova / Rede SaúdeNova*) before writing any code — practicing FDE **requirements-first / contract-first** engineering.
+* Kept Commit #1 strictly minimal — only `README.md`, `.gitignore`, and `.env.example` — so every dependency, env var, service, and Terraform module is added and reviewed incrementally as we build it.
+
+**Commands run:**
+```bash
+# 1. Initialize local git repo on main branch and isolated Python 3.13 virtual environment
+git init -b main
+python3 -m venv .venv
+
+# 2. Wire GitHub remote, stage the 3 baseline files, commit (passes git-secrets hook), and push
+git remote add origin https://github.com/sofiamejiamuro-g/medibridge-ai-agent.git
+git add README.md .gitignore .env.example
+git commit -m "chore(step-0): initialize MediBridge repo with Customer PRD, gitignore, and env template"
+git push -u origin main
+```
+
+**Why `.env.example` starts with 5 Vertex AI variables:**
+* **12-Factor separation:** `.env.example` is committed as a safe blueprint; `.env` is gitignored for local overrides; Cloud Run injects env vars and Secret Manager mounts via Terraform in production.
+* **Dual `genai.Client` endpoints:** `GCP_LLM_LOCATION=global` routes newer Gemini generation models (`gemini-3.8-flash`) dynamically for higher availability, while `GCP_LOCATION=us-central1` anchors regional services (`gemini-embedding-001`, Vector Search, Cloud Run, Pub/Sub, Firestore, Model Armor).
+* **Single source of truth for `EMBEDDING_MODEL`:** Guarantees offline PDF ingestion and online retrieval always use the exact same model and vector space.
+
+---
+
+### Step 0.2 — Local GCP & Tooling Pre-Flight Discovery
+
+**Commands run & why:**
+
+| Command | Why We Ran It | What We Found |
+| :--- | :--- | :--- |
+| `gcloud config list` | Verify active `gcloud` named configuration, authenticated identity, default project, and default compute region. | Active config was `[aegisflow-fde]` pointing to prior project `aegisflow-sandbox` (`us-central1`). |
+| `gcloud config configurations list` | Inspect existing named CLI profiles so we can isolate MediBridge cleanly without mutating AegisFlow's profile. | Confirmed `[aegisflow-fde]` is active; we will create a dedicated `[medibridge-fde]` named configuration. |
+| `ls -la ~/.config/gcloud/application_default_credentials.json` | Verify **Application Default Credentials (ADC)** exist locally. *(Why: `gcloud auth login` authenticates the CLI, whereas Python SDKs like `google-genai`, `google-cloud-pubsub`, `google-cloud-firestore`, and **Terraform** authenticate via ADC — zero static API keys.)* | ADC file is present (`418 bytes`, `chmod 600`). After creating the new GCP project, we must update its ADC quota project (`gcloud auth application-default set-quota-project`). |
+| `gcloud projects describe aegisflow-sandbox` | Check parent folder/org structure of our working sandbox so the new MediBridge project follows the same org hierarchy and policies. | Project sits under a managed enterprise sandbox folder (`parent.type: folder`). |
+| `gcloud billing projects describe aegisflow-sandbox --quiet` | Verify billing linkage pattern before creating the isolated MediBridge project. | Confirmed `billingEnabled: true` on the linked sandbox billing account (`<BILLING_ACCOUNT_ID>`). |
+| `gcloud resource-manager folders describe <FOLDER_ID> --quiet` | Check whether direct CLI project creation under that folder is allowed by IAM. | Returned `PERMISSION_DENIED` (`resourcemanager.folders.get`) — confirms that in enterprise GCP organizations, new sandbox projects are provisioned through the org's approved self-service portal/tool rather than raw `gcloud projects create` under a restricted folder. |
+| `which terraform` | Check whether Terraform CLI is already installed locally ahead of Module 4 (`infra/terraform/`). | Not installed yet (exit code `1`). Logged as a known prerequisite before Module 4. |
+
+**Architectural Decision — Dedicated GCP Project (`Option B`):**
+* **Decision:** Isolate MediBridge in its own dedicated GCP project (e.g., `medibridge-sandbox` or `<MEDIBRIDGE_PROJECT_ID>`) paired with a separate `gcloud` named configuration (`medibridge-fde`).
+* **Why (FDE Production Principle):** A GCP Project is the primary **trust boundary, IAM blast-radius boundary, API quota boundary, and billing unit**. Keeping MediBridge in its own project prevents IAM drift with AegisFlow, makes `terraform apply` / `terraform destroy` 100% self-contained, and cleanly attributes billing.
+
+---
+
+### Step 0.3 — Provisioning & Switching to the Dedicated MediBridge GCP Project (`medibridge-ai-agent`) ✅
+
+**What we did & why:**
+* Provisioned a brand-new GCP project `medibridge-ai-agent` (`lifecycleState: ACTIVE`, `billingEnabled: true`) under the organization's managed sandbox folder.
+* Created a dedicated `gcloud` named configuration `[medibridge-fde]` so our prior `[aegisflow-fde]` profile stays 100% untouched — switching back anytime is a single command (`gcloud config configurations activate aegisflow-fde`).
+* Updated Application Default Credentials (ADC) quota project to `medibridge-ai-agent` right after `gcloud config set project` printed the classic mismatch warning (`Your active project does not match the quota project in your local Application Default Credentials file`).
+* Enabled **only** `aiplatform.googleapis.com` for Step 0 (following least-privilege / incremental enablement; remaining APIs like Cloud Run, Secret Manager, Firestore, Cloud Trace, Model Armor, and Discovery Engine will be added step-by-step and codified declaratively in Terraform `apis.tf` in Module 4).
+* Created local gitignored `.env` from `.env.example` with `GCP_PROJECT_ID=medibridge-ai-agent`.
+
+**Commands run & observed findings:**
+
+| Command | Why We Ran It | Observed Result |
+| :--- | :--- | :--- |
+| `gcloud projects describe medibridge-ai-agent --quiet` | Verify the new project exists and is `ACTIVE`. | `projectId: medibridge-ai-agent`, `lifecycleState: ACTIVE`. |
+| `gcloud billing projects describe medibridge-ai-agent --quiet` | Confirm billing is linked before enabling paid APIs like Vertex AI. | `billingEnabled: true`. |
+| `gcloud config configurations create medibridge-fde --quiet` | Create an isolated CLI profile without mutating `[aegisflow-fde]`. | Created and activated `[medibridge-fde]`. |
+| `gcloud config set account <GCP_ACCOUNT> --quiet` | Bind the authenticated user identity to `[medibridge-fde]`. | Updated `[core/account]`. |
+| `gcloud config set project medibridge-ai-agent --quiet` | Set default project for CLI commands. | Updated `[core/project]`, and surfaced the expected **ADC quota-project mismatch warning**. |
+| `gcloud config set compute/region us-central1 --quiet` | Align default regional compute/networking calls with `GCP_LOCATION=us-central1`. | Updated `[compute/region]`. |
+| `gcloud auth application-default set-quota-project medibridge-ai-agent --quiet` | Align Python SDK / Terraform ADC quota & billing project with `medibridge-ai-agent` so API calls don't bill the old project. | Updated `~/.config/gcloud/application_default_credentials.json` (`Quota project "medibridge-ai-agent" was added to ADC`). |
+| `gcloud config list` | Confirm all settings (and verify system context-aware / CA cert defaults were inherited cleanly). | Confirmed `[medibridge-fde]` active on `medibridge-ai-agent` (`us-central1`). |
+| `gcloud services list --enabled --project=medibridge-ai-agent --quiet` | Audit baseline enabled APIs before turning anything on. | `artifactregistry`, `pubsub`, and `storage-api` were already enabled; `aiplatform.googleapis.com` was not yet enabled. |
+| `gcloud services enable aiplatform.googleapis.com --project=medibridge-ai-agent --quiet` | Enable Vertex AI API for Step 0's `gemini-3.8-flash` + `gemini-embedding-001` smoke test. | Enabled `aiplatform.googleapis.com`. |
+
+---
+
+### Step 0.4 — Minimal Python Baseline & Live Vertex AI Smoke Test ✅
+
+**What we did & why:**
+* Added strictly Step 0's 4 Python packages to [`requirements.txt`](../requirements.txt) (`google-genai`, `python-dotenv`, `pytest`, `ruff`) and baseline test/lint config in [`pyproject.toml`](../pyproject.toml) — keeping dependencies lean and incremental per module.
+* Installed into `.venv` (`google-genai 3.8.0`, `google-auth 2.63.4`, `pydantic 2.14.4`, `pytest 9.2.0`, `ruff 0.17.6`).
+* Created [`scripts/00_verify_vertex.py`](../scripts/00_verify_vertex.py) to prove live ADC authentication against `medibridge-ai-agent` across both endpoints (`global` for `gemini-3.8-flash` and `us-central1` for `gemini-embedding-001` at 768-dim MRL).
+
+**Commands run & observed findings:**
+
+| Command | Why We Ran It | Observed Result |
+| :--- | :--- | :--- |
+| `.venv/bin/pip install -r requirements.txt` | Install minimal Step 0 serving & quality-gate packages inside isolated `.venv`. | Installed `google-genai 3.8.0`, `python-dotenv 1.2.4`, `pytest 9.2.0`, `ruff 0.17.6` cleanly. |
+| `.venv/bin/ruff check scripts/` | Verify code formatting & lint baseline passes before executing. | `All checks passed!` |
+| `.venv/bin/python scripts/00_verify_vertex.py` *(Attempt 1)* | Test live Vertex AI ADC auth, generation, and embeddings. | Hit `MutualTLSChannelError: Cert provider command returns non-zero status code -11` from local workstation endpoint-verification `apihelper` crash. |
+| Added `GOOGLE_API_USE_CLIENT_CERTIFICATE=false` to local `.env` → re-ran `.venv/bin/python scripts/00_verify_vertex.py` | Bypass broken local workstation mTLS helper without modifying code or production Cloud Run behavior (`load_dotenv()` applies it before `genai.Client(...)`). | **Passed ✅** — `gemini-3.8-flash` (`global`, `27 in / 5 out` tokens) + `gemini-embedding-001` (`us-central1`, `768`-dim MRL vector). |
+
+**Real Debugging & FDE Lessons Captured in Step 0:**
+1. **Workstation mTLS `SIGSEGV (-11)` vs. Production Hygiene:** On managed Linux workstations with Context-Aware Access, `google-auth` auto-invokes `/opt/google/endpoint-verification/bin/apihelper`, which can segfault (`-11`). Keeping `GOOGLE_API_USE_CLIENT_CERTIFICATE=false` strictly inside gitignored local `.env` fixes local dev without weakening production container defaults.
+2. **Gemini 3.8 Thinking Token Budget:** With `max_output_tokens=150` and default `MEDIUM` thinking, `gemini-3.8-flash` returned a 5-token answer (`"To ensure authenticity and integrity"`) because internal thinking tokens share the output token cap. In Module 1's grounded synthesizer we should explicitly configure `thinking_level="LOW"` and budget `max_output_tokens` generously so clinical citations never truncate.
+
+---
+
+**Step 0 Complete ✅** → Ready for **Module 1 (Confidence Mode: 5-bullet architecture sketch first!)**.
