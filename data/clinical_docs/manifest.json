@@ -1,0 +1,95 @@
+{
+  "documents": [
+    {
+      "doc_id": "MX-LAB-01",
+      "filename": "MX-LAB-01_guia_preparacion_estudios.pdf",
+      "title": "Guia de Preparacion para Estudios Diagnosticos - Red SaludNova Mexico",
+      "clinic_network_id": "CLINIC-CDMX-01",
+      "allowed_roles": [
+        "patient",
+        "coordinator"
+      ],
+      "language": "es",
+      "doc_type": "lab_prep",
+      "insurance_plans": [
+        "ALL"
+      ]
+    },
+    {
+      "doc_id": "MX-PAYER-GOLD-02",
+      "filename": "MX-PAYER-GOLD-02_cobertura_plan_gold_mx.pdf",
+      "title": "Tabla de Cobertura y Pre-Autorizacion - Poliza PLAN-GOLD-MX",
+      "clinic_network_id": "CLINIC-CDMX-01",
+      "allowed_roles": [
+        "patient",
+        "coordinator"
+      ],
+      "language": "es",
+      "doc_type": "payer_coverage",
+      "insurance_plans": [
+        "PLAN-GOLD-MX"
+      ]
+    },
+    {
+      "doc_id": "BR-LAB-03",
+      "filename": "BR-LAB-03_protocolo_preparo_exames_sp.pdf",
+      "title": "Protocolo de Preparo de Exames e Cobertura - Rede SaudeNova Sao Paulo",
+      "clinic_network_id": "CLINIC-SP-02",
+      "allowed_roles": [
+        "patient",
+        "coordinator"
+      ],
+      "language": "pt",
+      "doc_type": "lab_prep",
+      "insurance_plans": [
+        "ALL",
+        "PLAN-BASICO-BR"
+      ]
+    },
+    {
+      "doc_id": "US-LAB-04",
+      "filename": "US-LAB-04_outpatient_prep_guide_tx.pdf",
+      "title": "Outpatient Lab Prep & Imaging Guide - SaludNova Texas",
+      "clinic_network_id": "CLINIC-TX-03",
+      "allowed_roles": [
+        "patient",
+        "coordinator"
+      ],
+      "language": "en",
+      "doc_type": "lab_prep",
+      "insurance_plans": [
+        "ALL",
+        "PLAN-PRIME-US"
+      ]
+    },
+    {
+      "doc_id": "INT-COORD-MX-05",
+      "filename": "INT-COORD-MX-05_sop_interno_coordinadores.pdf",
+      "title": "SOP Interno de Escalacion de Pre-Autorizaciones - Solo Coordinadores",
+      "clinic_network_id": "CLINIC-CDMX-01",
+      "allowed_roles": [
+        "coordinator"
+      ],
+      "language": "es",
+      "doc_type": "internal_sop",
+      "insurance_plans": [
+        "ALL"
+      ]
+    },
+    {
+      "doc_id": "TX-PAYER-06",
+      "filename": "TX-PAYER-06_plan_prime_us_rider.pdf",
+      "title": "Payer Schedule & Out-of-Network Rider - PLAN-PRIME-US (Texas)",
+      "clinic_network_id": "CLINIC-TX-03",
+      "allowed_roles": [
+        "patient",
+        "coordinator"
+      ],
+      "language": "en",
+      "doc_type": "payer_coverage",
+      "insurance_plans": [
+        "PLAN-PRIME-US"
+      ]
+    }
+  ]
+}

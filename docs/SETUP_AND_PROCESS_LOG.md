@@ -88,6 +88,17 @@ git push -u origin main
 * Installed into `.venv` (`google-genai 3.8.0`, `google-auth 2.63.4`, `pydantic 2.14.4`, `pytest 9.2.0`, `ruff 0.17.6`).
 * Created [`scripts/00_verify_vertex.py`](../scripts/00_verify_vertex.py) to prove live ADC authentication against `medibridge-ai-agent` across both endpoints (`global` for `gemini-3.8-flash` and `us-central1` for `gemini-embedding-001` at 768-dim MRL).
 
+**Step 0 Tool & Library Rationale (What Each Is For & Why We Chose It):**
+
+| Tool / Library | What It Is For | Why We Chose It |
+| :--- | :--- | :--- |
+| `python3 -m venv .venv` | Isolated Python 3.13 dependency environment for this repo. | Built into Python (zero extra tooling); prevents version conflicts with system Python or other projects. |
+| `google-genai` (`3.8.0`) | Official unified Python SDK for Gemini generation & Vertex AI embeddings. | Replaces legacy `vertexai.generative_models`; explicit `genai.Client(vertexai=True, ...)` objects let one process hit both `location="global"` (Gemini 3.8 Flash) and `location="us-central1"` (`gemini-embedding-001`) cleanly. |
+| `python-dotenv` (`1.2.4`) | Reads local gitignored `.env` into `os.environ` at startup. | Enforces 12-Factor config locally while becoming a safe no-op in Cloud Run, where Terraform injects real env vars and Secret Manager mounts. |
+| `pytest` (`9.2.0`) | Automated test runner for unit, security, ACL, and contract specs. | Industry-standard Python testing with concise assertions, fixtures, and `parametrize` — powers our `$0` offline CI gate. |
+| `ruff` (`0.17.6`) | Static linter, unused-import/bug detector, and import sorter. | Single fast Rust tool replacing `flake8` + `isort` + `pyupgrade` (`E, F, I, UP, B` rules) with near-zero CI overhead. |
+| `pyproject.toml` | Central metadata and tool config file (PEP 518/621). | Keeps `pytest` (`pythonpath`, `testpaths`) and `ruff` rules in one standard file instead of scattered `.ini`/`.cfg` dotfiles. |
+
 **Commands run & observed findings:**
 
 | Command | Why We Ran It | Observed Result |
@@ -103,4 +114,22 @@ git push -u origin main
 
 ---
 
-**Step 0 Complete ✅** → Next up: **Module 1 (Zero-Trust Multilingual Hybrid RAG & `rag_mcp`)**.
+## Module 1 — Zero-Trust Multilingual Hybrid RAG (`services/rag_mcp`)
+
+### Slice 1A — Contracts, Synthetic Clinical Corpus & `pytest` Specs ✅
+
+**What we did & why:**
+* Documented the full 5-stage RAG architecture, `.to_vertex_restricts()` mechanics, and Module 1 library rationale in [`docs/MODULE_1_RAG_DESIGN.md`](MODULE_1_RAG_DESIGN.md).
+* Added strictly Module 1's 6 libraries to [`requirements.txt`](../requirements.txt) (`numpy`, `rank-bm25`, `pypdf`, `reportlab`, `fastmcp`, `google-cloud-discoveryengine`) and `VECTOR_BACKEND=local` to [`.env.example`](../.env.example) / local `.env`.
+* Generated 6 reproducible, 100% Zero-PHI multi-column ES/PT/EN clinical & payer PDFs + `data/clinical_docs/manifest.json` via [`scripts/01_generate_clinical_pdfs.py`](../scripts/01_generate_clinical_pdfs.py) covering Journeys A, B, and D (including role-restricted `INT-COORD-MX-05` and tenant-restricted `TX-PAYER-06`).
+* Implemented [`services/rag_mcp/models.py`](../services/rag_mcp/models.py) with inline architectural explanations (`CallerClaims`, `DocumentMetadata`, `DocumentChunk`, `RetrievedChunk`, `RagCitation`, `RagAnswer`) and verified all 14 contract & Zero-Trust ACL tests in [`tests/test_rag_models.py`](../tests/test_rag_models.py).
+
+**Commands run & observed findings:**
+
+| Command | Why We Ran It | Observed Result |
+| :--- | :--- | :--- |
+| `.venv/bin/pip install -r requirements.txt` | Install Module 1 RAG & FastMCP dependencies into `.venv`. | Installed `numpy 2.5.5`, `rank-bm25 0.2.2`, `pypdf 7.2.0`, `reportlab 5.1.3`, `fastmcp 4.2.6`, `google-cloud-discoveryengine 0.20.9`. |
+| `.venv/bin/python scripts/01_generate_clinical_pdfs.py` | Generate the 6 synthetic ES/PT/EN multi-column PDFs + `manifest.json`. | Created all 6 PDFs + `data/clinical_docs/manifest.json`. |
+| `.venv/bin/pytest tests/test_rag_models.py` *(Red baseline)* | Confirm TDD red baseline against the skeleton before implementation. | `14 failed in 0.30s` (clean `NotImplementedError` on all 7 TODOs). |
+| `.venv/bin/ruff check scripts/ services/ tests/` | Enforce clean formatting & import hygiene on implemented models + tests. | `All checks passed!` |
+| `.venv/bin/pytest -v tests/test_rag_models.py` *(Green pass)* | Verify Zero-Trust ACLs, `.to_vertex_restricts()`, manifest parsing, and fail-closed `RagAnswer` invariants. | **`14 passed in 0.18s`** ✅ |
