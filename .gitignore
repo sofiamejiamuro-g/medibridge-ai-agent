@@ -1,0 +1,42 @@
+# Python & virtual environments
+.venv/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+
+# Secrets & local configuration (NEVER commit real credentials)
+.env
+.env.local
+*.pem
+*.key
+service-account*.json
+
+# Terraform local cache, state & real tfvars (keep *.tfvars.example & .terraform.lock.hcl)
+.terraform/
+*.tfstate
+*.tfstate.*
+crash.log
+override.tf
+override.tf.json
+*.tfvars
+!*.tfvars.example
+
+# Runtime databases & generated local vector indexes
+data/local_index/
+data/runtime/
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+
+# Editor & OS artifacts
+.DS_Store
+.vscode/
+.idea/
